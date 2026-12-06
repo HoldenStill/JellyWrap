@@ -16,6 +16,15 @@ async def test_health_endpoint_and_migrations(client: httpx.AsyncClient) -> None
     assert data["migration_version"] == "002_clamp_play_duration"
     assert data["sync_state"]["last_synced_rowid"] == "0"
 
+    # Subpath /wrapped redirect and /wrapped/api/health stripping
+    redir = await client.get("/wrapped", follow_redirects=False)
+    assert redir.status_code == 301
+    assert redir.headers["location"] == "/wrapped/"
+
+    sub_health = await client.get("/wrapped/api/health")
+    assert sub_health.status_code == 200
+    assert sub_health.json()["status"] == "ok"
+
 
 @pytest.mark.asyncio
 async def test_sqlite_wal_and_foreign_keys(test_settings: Settings) -> None:
