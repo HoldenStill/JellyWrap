@@ -1,0 +1,30 @@
+# JellyWrap Architecture
+
+## Overview
+JellyWrap is a self-hosted, multi-user Jellyfin music analytics and "Wrapped" web application packaged as a single multi-stage Docker container. FastAPI serves both the `/api/*` backend and the compiled React + Vite static SPA.
+
+## System Components
+1. **Frontend SPA (`frontend/`):** React, TypeScript, Vite, Tailwind CSS, Framer Motion, Recharts, `html-to-image`. Communicates with FastAPI via `/api/*` using an `HttpOnly` signed session cookie.
+2. **FastAPI Backend (`backend/app/`):**
+   - **Auth & Isolation (`auth.py`, `routers/auth.py`, `routers/users.py`):** Verifies Jellyfin credentials via `POST /Users/AuthenticateByName`, issues signed cookies (`SESSION_SECRET`), and derives `user_id` exclusively from the verified session cookie.
+   - **Sync & Backfill Worker (`services/sync_worker.py`, `services/playback_reporting_query.py`):** Single-writer `asyncio.Lock` background loop polling Playback Reporting every 15 minutes (or reading `PLAYBACK_REPORTING_DB_PATH` fallback), snapshotting `/Items` metadata, and recovering orphaned plays.
+   - **Artwork Proxy & Cache (`services/artwork.py`, `routers/artwork.py`):** Fetches Jellyfin artwork server-side with `JELLYFIN_ADMIN_API_KEY` and caches files under `/data/art_cache`.
+   - **Analytics & Blend Engine (`services/analytics.py`, `services/blend.py`):** Deterministic SQLite queries (CTEs, window functions) scoped to `session_user_id` (or mutually opted-in users for Partner Blend).
+   - **OpenRouter Vibe Tagger (`services/openrouter.py`):** Batches untagged artists (20–30 per request) with strict JSON schema + `response-healing` and stores permanent tags in `artist_vibes` and shared phrases in `llm_copy_cache`.
+
+## SQLite Configuration & Write Serialization
+- Stored at `/data/app.db` (configurable via `DATA_DIR`).
+- Connection pragmas on every connection: `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;`.
+- All background write transactions (sync worker + OpenRouter vibe tagging) acquire a shared `asyncio.Lock` (`db.write_lock`) and use short-lived transactions so concurrent API reads never encounter `database is locked`.
+
+## Database Schema
+- `users`: `jellyfin_user_id` (PK), `username`, `display_name`, `is_admin`, `timezone`, `min_play_sec`, `allow_shared_blend`, `last_login_at`
+- `artists`: `id` (PK), `name`, `normalized_name`, `musicbrainz_id`, `art_cache_key`
+- `tracks`: `id` (PK), `jellyfin_item_id`, `title`, `album_name`, `duration_sec`, `release_year`, `genres_json`, `musicbrainz_id`, `is_orphaned`
+- `track_artists`: `track_id`, `artist_id`, `role`
+- `play_events`: `id` (PK), `user_id`, `track_id`, `played_at_utc`, `play_duration_sec`, `client_name`, `device_name`, `source`, `source_row_id`, `is_qualified`
+- `artist_vibes`: `artist_id` (PK), `moods_json`, `subgenres_json`, `energy`, `valence`, `vibe_summary`, `model_used`, `tagged_at`
+- `wrapped_snapshots`: `id` (PK), `user_id`, `period_key`, `payload_json`, `generated_at`
+- `llm_copy_cache`: `template_key` (PK), `copy_json`, `generated_at`
+- `sync_state`: `key` (PK), `value`, `updated_at`
+- `schema_migrations`: `version` (PK), `applied_at`

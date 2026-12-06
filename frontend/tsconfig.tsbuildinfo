@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/components/artimage.tsx","./src/components/heatmap.tsx","./src/components/wrappeddeck.tsx","./src/pages/adminpage.tsx","./src/pages/blendpage.tsx","./src/pages/dashboardpage.tsx","./src/pages/loginpage.tsx","./src/pages/settingspage.tsx","./src/pages/wrappedpage.tsx"],"version":"5.9.3"}

@@ -1,0 +1,13 @@
+services:
+  jellywrap:
+    build: .
+    container_name: jellywrap
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+      # Optional read-only fallback mount to Jellyfin Playback Reporting DB:
+      # - /path/to/jellyfin/data/playback_reporting.db:/jellyfin_data/playback_reporting.db:ro

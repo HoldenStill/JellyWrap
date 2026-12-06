@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+backend/.venv/
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Local Data & Databases
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Agent / IDE / OS
+.agents/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
