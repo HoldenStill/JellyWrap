@@ -4,6 +4,9 @@
 
 JellyWrap pairs a live `stats.fm`-style listening dashboard with a full-screen, mobile-first Wrapped story experience, audio previews, Last.fm CSV history import, and optional AI mood/subgenre tagging via OpenRouter—all packaged in a single Docker container backed by SQLite.
 
+> [!NOTE]
+> **AI-Built Project Disclaimer:** This project was almost entirely created using **Google Antigravity** agents, with only the ideas and high-level direction coming from [@holdenstill](https://github.com/holdenstill).
+
 ---
 
 ## Features
