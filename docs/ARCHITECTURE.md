@@ -27,4 +27,11 @@ JellyWrap is a self-hosted, multi-user Jellyfin music analytics and "Wrapped" we
 - `wrapped_snapshots`: `id` (PK), `user_id`, `period_key`, `payload_json`, `generated_at`
 - `llm_copy_cache`: `template_key` (PK), `copy_json`, `generated_at`
 - `sync_state`: `key` (PK), `value`, `updated_at`
+- `api_keys`: `id` (PK), `owner_user_id`, `name`, `key_prefix`, `key_hash` (UNIQUE SHA-256), `scopes_json`, `allowed_user_ids_json`, `expires_at`, `revoked_at`, `last_used_at`, `created_at`
+- `api_audit_log`: `id` (PK), `key_id`, `target_user_id`, `transport` (`rest`|`mcp`), `action`, `status_code`, `duration_ms`, `created_at`
 - `schema_migrations`: `version` (PK), `applied_at`
+
+## Agent API & Hosted MCP Layer
+- Pure-ASGI `SubpathPrefixMiddleware` replaces `BaseHTTPMiddleware` so streaming responses (audio previews, MCP Streamable HTTP) are never buffered or broken.
+- `MCPServer` (official `mcp` v2 SDK) runs in stateless JSON Streamable HTTP mode mounted at `/mcp` (also served at `/wrapped/mcp`), guarded by `MCPBearerAuthMiddleware`.
+- API keys stay read-only toward Jellyfin (except explicit `admin`-scoped sync/vibe triggers) and return real Jellyfin IDs (`jellyfin_item_id`, `jellyfin_album_id`, `jellyfin_artist_id`) to pair with external Jellyfin MCP tools.

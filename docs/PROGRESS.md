@@ -14,4 +14,6 @@ Legend: `[ ]` Pending | `[~]` In Progress | `[x]` Completed
 - [x] **Milestone 5:** React/Vite frontend — Auth flow, Dashboard (`stats.fm` mode) with drill-downs/charts/heatmap, Settings & Last.fm importer, and Admin panel.
   - *Verified:* `npm run typecheck` (`tsc --noEmit`) and `npm run build` (`vite build`) passed with 0 errors.
 - [x] **Milestone 6:** Wrapped snapshot generator, Framer Motion Wrapped story deck, Partner Blend deck, PNG export, multi-stage Docker build, end-to-end verification, and final Walkthrough artifact.
-  - *Verified:* `pytest` (12/12 passed), `npm run typecheck` & `npm run build` passed. `Dockerfile` and `docker-compose.yml` created; `docker build` could not run because the Docker Desktop daemon is not currently running on this host.
+  - *Verified:* `pytest` (12/12 passed), `npm run typecheck` & `npm run build` passed. `Dockerfile` and `docker-compose.yml` created; Docker build verified in subsequent sessions.
+- [x] **Milestone 7 (Agent API & Hosted MCP):** Scoped multi-user Bearer API keys, metadata-only audit logging, `jellyfin_artist_id`/`jellyfin_album_id` + read-only ID resolver, pure-ASGI subpath middleware, behavioral discovery REST endpoints, stateless Streamable HTTP MCP server (`/mcp` & `/wrapped/mcp`), Settings UI CRUD + audit log, and docs.
+  - *Verified:* `pytest` (17/17 passed), `npm run typecheck` & `npm run build` passed across 6 incremental layer commits.

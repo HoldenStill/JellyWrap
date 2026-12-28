@@ -3,7 +3,32 @@
 All endpoints under `/api/*`. Auth levels:
 - `public`: No authentication required.
 - `user`: Valid signed session cookie required (`user_id` derived strictly from session).
-- `admin`: Valid session cookie with `is_admin = true` required.
+- `user | bearer`: Valid session cookie **or** `Authorization: Bearer jw_...` API key with required scope (`stats:read`, `blend:read`, or `admin`). Multi-user API keys may pass optional `?user=<user_id|username>`.
+- `admin`: Valid session cookie with `is_admin = true` (or Bearer key with `admin` scope where noted).
+
+## API Keys & Audit Log (`cookie only`)
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/keys` | `user` | List own API keys (admins may pass `?all=true`). |
+| `GET` | `/api/keys/users` | `admin` | List Jellyfin users available for multi-user key scoping. |
+| `POST` | `/api/keys` | `user` | Create scoped API key (returns plaintext `token` once). Non-admins restricted to own user and non-admin scopes. |
+| `DELETE` | `/api/keys/{key_id}` | `user` | Revoke API key (owner or admin). |
+| `GET` | `/api/keys/{key_id}/logs` | `user` | Metadata-only audit log entries for key (owner or admin). |
+
+## Agent Discovery & Behavioral Endpoints (`user | bearer: stats:read`)
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/discovery/users` | `stats:read` | List users accessible to the current session/API key. |
+| `GET` | `/api/discovery/tracks` | `stats:read` | Composable search combining vibes, metadata, behavioral signals (`skip_rate`, `avg_completion_ratio`, `time_of_day_affinity`, `days_since_last_play`), and Jellyfin IDs. Max `limit=200`. |
+| `GET` | `/api/discovery/forgotten-favorites` | `stats:read` | High-play, low-skip tracks unplayed in N days. |
+| `GET` | `/api/discovery/recent-plays` | `stats:read` | Recent play events including completion ratios and skipped flag. |
+| `GET` | `/api/discovery/lyrics` | `stats:read` | Fetch lyrics lines for up to 10 `track_ids` per call. |
+| `POST` | `/api/discovery/resolve-ids` | `stats:read` | Read-only Jellyfin lookup & cache backfill for missing artist/album/orphan track IDs (max 25 lookups). |
+
+## Hosted MCP Server (`Streamable HTTP`)
+- **Paths:** `/mcp` and `/wrapped/mcp` (enabled by default via `MCP_ENABLED=true`, stateless JSON response mode)
+- **Auth:** `Authorization: Bearer jw_...` API key
+- **Tools:** `list_accessible_users`, `get_listening_overview`, `get_top_items`, `get_artist_detail`, `get_album_detail`, `get_listening_habits`, `get_vibe_profile`, `get_monthly_timeline`, `get_wrapped_summary`, `search_tracks`, `get_forgotten_favorites`, `get_recent_plays`, `get_track_lyrics`, `resolve_jellyfin_ids`, `get_blend_summary` (`blend:read`), `get_sync_status` (`admin`), `trigger_sync` (`admin`), `trigger_vibe_tagging` (`admin`).
 
 ## System
 | Method | Path | Auth | Description |

@@ -17,6 +17,7 @@ JellyWrap pairs a live `stats.fm`-style listening dashboard with a full-screen, 
 - **Automatic Backfill & Metadata Snapshotting:** Automatically backfills historical audio plays from Jellyfin's **Playback Reporting** plugin (or an optional read-only `playback_reporting.db` mount), clamps inflated paused-session durations, snapshots track/artist metadata locally, recovers orphaned tracks, and caches cover art on disk.
 - **Last.fm CSV Import:** Per-user CSV importer with dry-run deduplication preview (`±120s` window) and automatic orphan reconciliation.
 - **Optional OpenRouter AI Vibe Tagging:** Batch-tags artists with controlled mood tags, subgenres, energy/valence scores (1–5), and personalized Wrapped copy. Degrades gracefully when `OPENROUTER_API_KEY` is unset.
+- **Agent REST API & Hosted MCP Server:** Create scoped, revocable Bearer API keys (`stats:read`, `blend:read`, optional `admin`, and admin multi-user/wildcard keys) in Settings with a metadata-only audit log. Connect AI agents via REST/OpenAPI or the built-in stateless Streamable HTTP MCP server at `/mcp` (or `/wrapped/mcp`)—read-only by design so it pairs cleanly with a dedicated Jellyfin MCP for playlist creation.
 
 ---
 
@@ -113,6 +114,36 @@ location /wrapped {
 | `PLAYBACK_REPORTING_DB_PATH` | No | `""` | Optional read-only path to `playback_reporting.db` fallback |
 | `OPENROUTER_API_KEY` | No | `""` | Optional OpenRouter API key for AI artist vibe tagging & Wrapped copy |
 | `OPENROUTER_MODEL` | No | `google/gemini-2.5-flash` | OpenRouter model supporting strict JSON schema |
+| `MCP_ENABLED` | No | `true` | Enable stateless Streamable HTTP MCP server at `/mcp` and `/wrapped/mcp` |
+| `AUDIT_LOG_MAX_PER_KEY` | No | `500` | Maximum metadata-only audit log rows retained per API key |
+| `AUDIT_LOG_RETENTION_DAYS` | No | `30` | Maximum age (days) for retained API/MCP audit log rows |
+
+---
+
+## Hosted MCP Server & Agent API
+
+JellyWrap ships a built-in, **read-only** Streamable HTTP MCP server (enabled by default; set `MCP_ENABLED=false` to disable). No `.env` changes are needed on upgrade—just create a Bearer API key in **Settings → API Keys & Audit Log**.
+
+- **Endpoint:** `http://<host>:8000/mcp` or `https://your-domain/wrapped/mcp`
+- **Auth:** `Authorization: Bearer jw_...` (SHA-256 hashed in SQLite; revoke any time in Settings)
+- **Scopes:** `stats:read` (analytics, vibes, behavioral signals, forgotten favorites, lyrics, ID resolution), `blend:read` (enforces mutual `allow_shared_blend`), and `admin` (sync & vibe-tagging triggers, admin-only)
+- **Multi-User Keys:** Admins can scope a key to specific users or all users (`*`); agents call `list_accessible_users` and pass `user` (`user_id` or `username`) on queries.
+- **Jellyfin ID Bridging:** All track/album/artist tools return `jellyfin_item_id`, `jellyfin_album_id`, `jellyfin_artist_id`, and `musicbrainz_id` so agents can pass them straight into a dedicated Jellyfin MCP for playlist writes.
+
+Example MCP client config (Streamable HTTP):
+```json
+{
+  "mcpServers": {
+    "jellywrap": {
+      "url": "http://<your-tailscale-ip>:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer jw_your_token_here"
+      }
+    }
+  }
+}
+```
+> If connecting through Cloudflare (`https://your-domain/wrapped/mcp`), add a Cache Rule to bypass cache for `/wrapped/mcp*`, or point directly to your Tailscale/LAN address.
 
 ---
 
