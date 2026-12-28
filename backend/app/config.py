@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     audit_log_max_per_key: int = 500
     audit_log_retention_days: int = 30
 
+    lastfm_api_key: str = ""
+    musicbrainz_enabled: bool = True
+    musicbrainz_user_agent: str = (
+        "JellyWrap/0.1 (https://github.com/HoldenStill/JellyWrap)"
+    )
+    openrouter_web_fallback: bool = True
+    openrouter_web_max_per_run: int = 10
+    vibe_batch_size: int = 8
+
     @field_validator("jellyfin_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str) -> str:

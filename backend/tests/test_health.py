@@ -13,7 +13,7 @@ async def test_health_endpoint_and_migrations(client: httpx.AsyncClient) -> None
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
-    assert data["migration_version"] == "003_api_keys_and_ids"
+    assert data["migration_version"] == "004_grounded_vibes"
     assert data["sync_state"]["last_synced_rowid"] == "0"
 
     # Subpath /wrapped redirect and /wrapped/api/health stripping
