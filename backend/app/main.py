@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 from app.db import Database, create_database
@@ -24,6 +25,37 @@ async def _background_sync_loop(app: FastAPI, interval_minutes: int) -> None:
             await app.state.sync_worker.run_sync(full_backfill=False)
             await tag_untagged_artists(app.state.db, app.state.settings)
         await asyncio.sleep(max(1, interval_minutes) * 60)
+
+
+class SubpathPrefixMiddleware:
+    """Pure-ASGI middleware stripping /wrapped/ without buffering streaming responses."""
+
+    def __init__(self, app: ASGIApp, prefix: str = "/wrapped") -> None:
+        self.app = app
+        self.prefix = prefix
+        self.prefix_slash = f"{prefix}/"
+        self.prefix_bytes = prefix.encode("latin-1")
+        self.prefix_slash_bytes = self.prefix_slash.encode("latin-1")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            path: str = scope.get("path", "")
+            if scope["type"] == "http" and path == self.prefix:
+                qs_bytes: bytes = scope.get("query_string", b"")
+                qs = qs_bytes.decode("latin-1")
+                target = f"{self.prefix_slash}?{qs}" if qs else self.prefix_slash
+                response = RedirectResponse(url=target, status_code=301)
+                await response(scope, receive, send)
+                return
+            if path.startswith(self.prefix_slash):
+                new_scope = dict(scope)
+                new_scope["path"] = path[len(self.prefix) :]
+                raw = scope.get("raw_path")
+                if isinstance(raw, bytes) and raw.startswith(self.prefix_slash_bytes):
+                    new_scope["raw_path"] = raw[len(self.prefix_bytes) :]
+                await self.app(new_scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, enable_scheduler: bool = True) -> FastAPI:
@@ -61,22 +93,7 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
                     await bg_task
 
     app = FastAPI(title="JellyWrap", version="0.1.0", lifespan=lifespan)
-
-    @app.middleware("http")
-    async def subpath_prefix_middleware(request: Request, call_next):
-        path = request.scope.get("path", "")
-        if path == "/wrapped":
-            qs = request.url.query
-            target = f"/wrapped/?{qs}" if qs else "/wrapped/"
-            return RedirectResponse(url=target, status_code=301)
-        if path.startswith("/wrapped/"):
-            stripped = path[len("/wrapped") :]
-            request.scope["path"] = stripped
-            if "raw_path" in request.scope and isinstance(request.scope["raw_path"], bytes):
-                raw = request.scope["raw_path"]
-                if raw.startswith(b"/wrapped/"):
-                    request.scope["raw_path"] = raw[len(b"/wrapped") :]
-        return await call_next(request)
+    app.add_middleware(SubpathPrefixMiddleware, prefix="/wrapped")
 
     app.include_router(auth.router)
     app.include_router(users.router)

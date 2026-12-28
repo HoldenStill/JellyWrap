@@ -218,3 +218,73 @@ class JellyfinClient:
             if text:
                 lines.append(text)
         return lines or None
+
+    async def search_audio_items(
+        self, query: str, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        """Search Jellyfin Audio items by text (read-only)."""
+        clean_q = query.strip()
+        if not clean_q:
+            return []
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.base_url, timeout=15.0
+            ) as client:
+                resp = await client.get(
+                    "/Items",
+                    headers=self._admin_headers(),
+                    params={
+                        "IncludeItemTypes": "Audio",
+                        "Recursive": "true",
+                        "SearchTerm": clean_q,
+                        "Limit": max(1, min(50, limit)),
+                        "Fields": "ProviderIds,RunTimeTicks,ProductionYear,AlbumArtist,Artists,Genres",
+                    },
+                )
+                resp.raise_for_status()
+                return list((resp.json() or {}).get("Items") or [])
+        except Exception:
+            return []
+
+    async def get_album_by_name(
+        self, album_name: str, artist_name: str | None = None
+    ) -> dict[str, Any] | None:
+        """Look up a MusicAlbum in Jellyfin by name (and optional artist hint)."""
+        clean_album = album_name.strip()
+        if not clean_album:
+            return None
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.base_url, timeout=15.0
+            ) as client:
+                resp = await client.get(
+                    "/Items",
+                    headers=self._admin_headers(),
+                    params={
+                        "IncludeItemTypes": "MusicAlbum",
+                        "Recursive": "true",
+                        "SearchTerm": clean_album,
+                        "Limit": 10,
+                        "Fields": "ProviderIds,AlbumArtist,Artists",
+                    },
+                )
+                resp.raise_for_status()
+                items = list((resp.json() or {}).get("Items") or [])
+        except Exception:
+            return None
+
+        target_album = clean_album.lower()
+        target_artist = artist_name.strip().lower() if artist_name else None
+        for item in items:
+            if (item.get("Name") or "").strip().lower() != target_album:
+                continue
+            if not target_artist:
+                return item
+            item_artists = [
+                a.strip().lower()
+                for a in ([item.get("AlbumArtist")] + list(item.get("Artists") or []))
+                if a
+            ]
+            if target_artist in item_artists:
+                return item
+        return items[0] if (items and not target_artist) else None

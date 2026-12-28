@@ -148,6 +148,20 @@ async def test_sync_idempotency_and_orphan_recovery(test_settings: Settings) -> 
             assert orphan["title"] == "Roygbiv"
             assert orphan["is_orphaned"] == 1
 
+            # Verify Jellyfin album & artist IDs are persisted
+            dp_track = await (
+                await conn.execute(
+                    "SELECT jellyfin_album_id FROM tracks WHERE jellyfin_item_id = 'item-1'"
+                )
+            ).fetchone()
+            assert dp_track["jellyfin_album_id"] == "album-1"
+            dp_artist = await (
+                await conn.execute(
+                    "SELECT jellyfin_artist_id FROM artists WHERE normalized_name = 'daft punk'"
+                )
+            ).fetchone()
+            assert dp_artist["jellyfin_artist_id"] == "jf-artist-dp"
+
 
 @pytest.mark.asyncio
 async def test_playback_reporting_sqlite_fallback(test_settings: Settings, tmp_path: Path) -> None:

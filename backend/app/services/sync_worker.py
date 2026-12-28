@@ -139,33 +139,43 @@ class SyncWorker:
                 return {r["jellyfin_user_id"]: r["min_play_sec"] for r in rows}
 
     async def _upsert_artist(
-        self, conn: Any, name: str, mbid: str | None = None, art_key: str | None = None
+        self,
+        conn: Any,
+        name: str,
+        mbid: str | None = None,
+        art_key: str | None = None,
+        jellyfin_artist_id: str | None = None,
     ) -> int:
         norm = normalize_text(name) or "unknown"
         cursor = await conn.execute(
-            "SELECT id, musicbrainz_id, art_cache_key FROM artists WHERE normalized_name = ?",
+            "SELECT id, musicbrainz_id, art_cache_key, jellyfin_artist_id FROM artists WHERE normalized_name = ?",
             (norm,),
         )
         row = await cursor.fetchone()
         if row:
-            if (mbid and not row["musicbrainz_id"]) or (art_key and not row["art_cache_key"]):
+            if (
+                (mbid and not row["musicbrainz_id"])
+                or (art_key and not row["art_cache_key"])
+                or (jellyfin_artist_id and not row["jellyfin_artist_id"])
+            ):
                 await conn.execute(
                     """
                     UPDATE artists
                     SET musicbrainz_id = COALESCE(musicbrainz_id, ?),
-                        art_cache_key = COALESCE(art_cache_key, ?)
+                        art_cache_key = COALESCE(art_cache_key, ?),
+                        jellyfin_artist_id = COALESCE(jellyfin_artist_id, ?)
                     WHERE id = ?
                     """,
-                    (mbid, art_key, row["id"]),
+                    (mbid, art_key, jellyfin_artist_id, row["id"]),
                 )
             return int(row["id"])
 
         cur = await conn.execute(
             """
-            INSERT INTO artists (name, normalized_name, musicbrainz_id, art_cache_key)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO artists (name, normalized_name, musicbrainz_id, art_cache_key, jellyfin_artist_id)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (name, norm, mbid, art_key),
+            (name, norm, mbid, art_key, jellyfin_artist_id),
         )
         return int(cur.lastrowid)
 
@@ -259,8 +269,8 @@ class SyncWorker:
                     except Exception:
                         break
 
-                # Resolve MusicArtist primary images & MBIDs before opening write lock
-                artist_jf_meta: dict[str, tuple[str | None, str | None]] = {}
+                # Resolve MusicArtist IDs, primary images & MBIDs before opening write lock
+                artist_jf_meta: dict[str, tuple[str | None, str | None, str | None]] = {}
                 artist_names_needed: set[str] = set()
                 for item in fetched_items.values():
                     for a_name in item.get("Artists") or []:
@@ -271,14 +281,15 @@ class SyncWorker:
                     try:
                         dto = await self.jf_client.get_artist_by_name(a_name)
                         if dto and dto.get("Id"):
+                            jf_aid = str(dto["Id"])
                             has_primary = bool((dto.get("ImageTags") or {}).get("Primary"))
-                            art_k = f"item_{dto['Id']}" if has_primary else None
+                            art_k = f"item_{jf_aid}" if has_primary else None
                             mbid_k = (dto.get("ProviderIds") or {}).get("MusicBrainzArtist")
-                            artist_jf_meta[a_name] = (mbid_k, art_k)
+                            artist_jf_meta[a_name] = (jf_aid, mbid_k, art_k)
                         else:
-                            artist_jf_meta[a_name] = (None, None)
+                            artist_jf_meta[a_name] = (None, None, None)
                     except Exception:
-                        artist_jf_meta[a_name] = (None, None)
+                        artist_jf_meta[a_name] = (None, None, None)
 
                 max_rowid_in_batch = last_rowid
 
@@ -319,22 +330,24 @@ class SyncWorker:
                                     mbid = (item.get("ProviderIds") or {}).get(
                                         "MusicBrainzTrack"
                                     )
+                                    jf_album_id = str(item["AlbumId"]) if item.get("AlbumId") else None
                                     art_key = (
-                                        f"item_{item['AlbumId']}"
-                                        if item.get("AlbumId")
+                                        f"item_{jf_album_id}"
+                                        if jf_album_id
                                         else f"item_{jf_item_id}"
                                     )
                                     cur = await conn.execute(
                                         """
                                         INSERT OR IGNORE INTO tracks (
-                                            jellyfin_item_id, title, normalized_title,
+                                            jellyfin_item_id, jellyfin_album_id, title, normalized_title,
                                             album_name, duration_sec, release_year,
                                             genres_json, musicbrainz_id, art_cache_key, is_orphaned
                                         )
-                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                                         """,
                                         (
                                             jf_item_id,
+                                            jf_album_id,
                                             title,
                                             normalize_text(title),
                                             album_name,
@@ -360,9 +373,15 @@ class SyncWorker:
                                     if not artists_list and item.get("AlbumArtist"):
                                         artists_list = [item["AlbumArtist"]]
                                     for a_name in artists_list:
-                                        a_mbid, a_art = artist_jf_meta.get(a_name, (None, None))
+                                        a_jf_id, a_mbid, a_art = artist_jf_meta.get(
+                                            a_name, (None, None, None)
+                                        )
                                         aid = await self._upsert_artist(
-                                            conn, a_name, mbid=a_mbid, art_key=a_art
+                                            conn,
+                                            a_name,
+                                            mbid=a_mbid,
+                                            art_key=a_art,
+                                            jellyfin_artist_id=a_jf_id,
                                         )
                                         await conn.execute(
                                             """
@@ -376,9 +395,15 @@ class SyncWorker:
                                         if item.get("AlbumArtist")
                                         else []
                                     ):
-                                        aa_mbid, aa_art = artist_jf_meta.get(aa, (None, None))
+                                        aa_jf_id, aa_mbid, aa_art = artist_jf_meta.get(
+                                            aa, (None, None, None)
+                                        )
                                         aid = await self._upsert_artist(
-                                            conn, aa, mbid=aa_mbid, art_key=aa_art
+                                            conn,
+                                            aa,
+                                            mbid=aa_mbid,
+                                            art_key=aa_art,
+                                            jellyfin_artist_id=aa_jf_id,
                                         )
                                         await conn.execute(
                                             """
