@@ -209,14 +209,76 @@ async def test_openrouter_vibe_tagging_mocked_and_fallback(test_settings: Settin
         assert skipped["status"] == "skipped"
         assert skipped["tagged"] == 0
 
-        # Mocked OpenRouter API response
+        # Pre-seed MusicBrainz + Last.fm grounding cache for artist 1 (Daft Punk); leave artist 2 empty
+        async with app.state.db.write_lock:
+            async with app.state.db.connect() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO artist_tag_sources (
+                        artist_id, musicbrainz_genres_json, musicbrainz_tags_json,
+                        lastfm_tags_json, fetched_at
+                    )
+                    VALUES (
+                        1,
+                        '[{"name":"french house","count":15}]',
+                        '[]',
+                        '[{"name":"electronic","count":100},{"name":"dance","count":80}]',
+                        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                    )
+                    """
+                )
+                await conn.commit()
+
+        # Disable live external grounding during this mocked OpenRouter test
         test_settings.openrouter_api_key = "or-test-key"
+        test_settings.musicbrainz_enabled = False
+        test_settings.lastfm_api_key = ""
+        test_settings.openrouter_web_fallback = True
+        test_settings.openrouter_web_max_per_run = 1
+
+        requests_seen: list[dict] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
+            requests_seen.append(body)
             assert body["response_format"]["json_schema"]["strict"] is True
             assert body["provider"]["require_parameters"] is True
-            assert body["plugins"] == [{"id": "response-healing"}]
+            assert any(p.get("id") == "response-healing" for p in body["plugins"])
+
+            if body.get("tools") == [{"type": "openrouter:web_search"}]:
+                # Web-search fallback call for Burial (artist 2)
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "artists": [
+                                                {
+                                                    "artist_id": 2,
+                                                    "primary_genres": ["Dubstep", "Electronic"],
+                                                    "subgenres": ["Future Garage"],
+                                                    "moods": ["nocturnal", "melancholic", "dreamy"],
+                                                    "energy": 2,
+                                                    "valence": 2,
+                                                    "confidence": 0.9,
+                                                    "vibe_summary": "Rain-soaked late-night bass.",
+                                                }
+                                            ]
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                )
+
+            # First-pass batch includes grounded MB/Last.fm tags for artist 1 and top_tracks
+            user_msg = body["messages"][1]["content"]
+            assert "french house" in user_msg
+            assert "Veridis Quo" in user_msg
             return httpx.Response(
                 200,
                 json={
@@ -228,19 +290,23 @@ async def test_openrouter_vibe_tagging_mocked_and_fallback(test_settings: Settin
                                         "artists": [
                                             {
                                                 "artist_id": 1,
+                                                "primary_genres": ["Electronic", "House"],
+                                                "subgenres": ["French House", "House"],  # House deduped
                                                 "moods": ["groovy", "nostalgic"],
-                                                "subgenres": ["French House"],
                                                 "energy": 4,
                                                 "valence": 4,
+                                                "confidence": 0.92,
                                                 "vibe_summary": "Robotic disco euphoria.",
                                             },
                                             {
                                                 "artist_id": 2,
+                                                "primary_genres": ["Electronic"],
+                                                "subgenres": ["Dubstep"],
                                                 "moods": ["nocturnal", "melancholic"],
-                                                "subgenres": ["Future Garage"],
-                                                "energy": 2,
+                                                "energy": 3,
                                                 "valence": 2,
-                                                "vibe_summary": "Rain-soaked late-night bass.",
+                                                "confidence": 0.45,
+                                                "vibe_summary": "Rough guess.",
                                             },
                                         ]
                                     }
@@ -258,10 +324,39 @@ async def test_openrouter_vibe_tagging_mocked_and_fallback(test_settings: Settin
             )
         assert res["status"] == "ok"
         assert res["tagged"] == 2
+        assert res["web_fallbacks"] == 1
+        assert len(requests_seen) == 2
 
         async with app.state.db.connect() as conn:
-            row = await (
-                await conn.execute("SELECT moods_json, energy FROM artist_vibes WHERE artist_id = 2")
+            a1 = await (
+                await conn.execute(
+                    "SELECT primary_genres_json, subgenres_json, grounding_source, confidence, prompt_version FROM artist_vibes WHERE artist_id = 1"
+                )
             ).fetchone()
-            assert json.loads(row["moods_json"]) == ["nocturnal", "melancholic"]
-            assert row["energy"] == 2
+            assert json.loads(a1["primary_genres_json"]) == ["Electronic", "House"]
+            assert json.loads(a1["subgenres_json"]) == ["French House"]  # Duplicate removed
+            assert a1["grounding_source"] == "mb+lfm+llm"
+            assert a1["prompt_version"] == 2
+            assert a1["confidence"] == 0.92
+
+            a2 = await (
+                await conn.execute(
+                    "SELECT moods_json, energy, grounding_source, confidence FROM artist_vibes WHERE artist_id = 2"
+                )
+            ).fetchone()
+            assert json.loads(a2["moods_json"]) == ["nocturnal", "melancholic", "dreamy"]
+            assert a2["energy"] == 2
+            assert a2["grounding_source"] == "web+llm"
+            assert a2["confidence"] == 0.9
+
+            # Verify manually_locked skips upgrade_legacy
+            await conn.execute(
+                "UPDATE artist_vibes SET prompt_version = 1, grounding_source = 'legacy', manually_locked = 1 WHERE artist_id = 1"
+            )
+            await conn.commit()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_http2:
+            up_res = await tag_untagged_artists(
+                app.state.db, test_settings, mode="upgrade_legacy", http_client=mock_http2
+            )
+        assert up_res["tagged"] == 0
