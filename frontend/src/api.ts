@@ -162,6 +162,40 @@ export interface BlendPayload {
   hourly_overlap: { hour: number; you_pct: number; partner_pct: number }[];
 }
 
+export interface ApiKeyRecord {
+  id: number;
+  owner_user_id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  allowed_user_ids: string[];
+  expires_at: string | null;
+  revoked_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface ApiKeyCreated extends ApiKeyRecord {
+  token: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  key_id: number;
+  target_user_id: string | null;
+  transport: string;
+  action: string;
+  status_code: number;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface ScopingUser {
+  user_id: string;
+  username: string;
+  display_name: string;
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const cleanPath = path.startsWith("/") ? path.slice(1) : path;
   const res = await fetch(cleanPath, {
@@ -238,4 +272,21 @@ export const api = {
   getWrapped: (period_key: string) => apiFetch<WrappedPayload>(`/api/wrapped/${period_key}`),
   blendPartners: () => apiFetch<{ partners: BlendPartner[] }>("/api/blend/partners"),
   getBlend: (partnerId: string) => apiFetch<BlendPayload>(`/api/blend/${partnerId}`),
+  listApiKeys: (all = false) =>
+    apiFetch<{ keys: ApiKeyRecord[] }>(`/api/keys${all ? "?all=true" : ""}`),
+  createApiKey: (payload: {
+    name: string;
+    scopes: string[];
+    allowed_user_ids?: string[];
+    expires_at?: string | null;
+  }) =>
+    apiFetch<ApiKeyCreated>("/api/keys", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  revokeApiKey: (keyId: number) =>
+    apiFetch<ApiKeyRecord>(`/api/keys/${keyId}`, { method: "DELETE" }),
+  getApiKeyLogs: (keyId: number, limit = 100) =>
+    apiFetch<{ logs: AuditLogEntry[] }>(`/api/keys/${keyId}/logs?limit=${limit}`),
+  listKeyUsers: () => apiFetch<{ users: ScopingUser[] }>("/api/keys/users"),
 };
