@@ -10,7 +10,7 @@ JellyWrap is a self-hosted, multi-user Jellyfin music analytics and "Wrapped" we
    - **Sync & Backfill Worker (`services/sync_worker.py`, `services/playback_reporting_query.py`):** Single-writer `asyncio.Lock` background loop polling Playback Reporting every 15 minutes (or reading `PLAYBACK_REPORTING_DB_PATH` fallback), snapshotting `/Items` metadata, and recovering orphaned plays.
    - **Artwork Proxy & Cache (`services/artwork.py`, `routers/artwork.py`):** Fetches Jellyfin artwork server-side with `JELLYFIN_ADMIN_API_KEY` and caches files under `/data/art_cache`.
    - **Analytics & Blend Engine (`services/analytics.py`, `services/blend.py`):** Deterministic SQLite queries (CTEs, window functions) scoped to `session_user_id` (or mutually opted-in users for Partner Blend).
-   - **OpenRouter Vibe Tagger (`services/openrouter.py`):** Batches untagged artists (20–30 per request) with strict JSON schema + `response-healing` and stores permanent tags in `artist_vibes` and shared phrases in `llm_copy_cache`.
+   - **Grounded Vibe & Genre Tagger (`services/tag_grounding.py`, `services/openrouter.py`):** Fetches and caches MusicBrainz WS/2 genres/tags (rate-limited, 180-day TTL) and optional Last.fm `artist.getTopTags` (folksonomy-filtered), then batches play-weighted artists (default 8 per request) through OpenRouter with a genre-first v2 rubric, 18 controlled moods, calibrated 1–5 energy/valence anchors, and strict JSON schema + `response-healing`. Falls back to single-artist `openrouter:web_search` only when external tags are missing or `confidence < 0.6` (capped per run). Stores results in `artist_vibes` and shared phrases in `llm_copy_cache`.
 
 ## SQLite Configuration & Write Serialization
 - Stored at `/data/app.db` (configurable via `DATA_DIR`).
@@ -23,7 +23,8 @@ JellyWrap is a self-hosted, multi-user Jellyfin music analytics and "Wrapped" we
 - `tracks`: `id` (PK), `jellyfin_item_id`, `title`, `album_name`, `duration_sec`, `release_year`, `genres_json`, `musicbrainz_id`, `is_orphaned`
 - `track_artists`: `track_id`, `artist_id`, `role`
 - `play_events`: `id` (PK), `user_id`, `track_id`, `played_at_utc`, `play_duration_sec`, `client_name`, `device_name`, `source`, `source_row_id`, `is_qualified`
-- `artist_vibes`: `artist_id` (PK), `moods_json`, `subgenres_json`, `energy`, `valence`, `vibe_summary`, `model_used`, `tagged_at`
+- `artist_tag_sources`: `artist_id` (PK), `musicbrainz_genres_json`, `musicbrainz_tags_json`, `lastfm_tags_json`, `fetched_at`
+- `artist_vibes`: `artist_id` (PK), `primary_genres_json`, `moods_json`, `subgenres_json`, `energy`, `valence`, `confidence`, `grounding_source`, `manually_locked`, `prompt_version`, `vibe_summary`, `model_used`, `tagged_at`
 - `wrapped_snapshots`: `id` (PK), `user_id`, `period_key`, `payload_json`, `generated_at`
 - `llm_copy_cache`: `template_key` (PK), `copy_json`, `generated_at`
 - `sync_state`: `key` (PK), `value`, `updated_at`

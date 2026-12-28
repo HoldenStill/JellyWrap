@@ -16,7 +16,7 @@ JellyWrap pairs a live `stats.fm`-style listening dashboard with a full-screen, 
 - **Multi-User & Opt-In Partner Blend:** Users sign in with their existing Jellyfin credentials (`POST /Users/AuthenticateByName`). Data is strictly isolated per session cookie. Two users who both opt in can compare compatibility scores, shared artists/tracks ("who played it first"), mood/energy profiles, and listening-hour overlap without exposing raw timestamps.
 - **Automatic Backfill & Metadata Snapshotting:** Automatically backfills historical audio plays from Jellyfin's **Playback Reporting** plugin (or an optional read-only `playback_reporting.db` mount), clamps inflated paused-session durations, snapshots track/artist metadata locally, recovers orphaned tracks, and caches cover art on disk.
 - **Last.fm CSV Import:** Per-user CSV importer with dry-run deduplication preview (`±120s` window) and automatic orphan reconciliation.
-- **Optional OpenRouter AI Vibe Tagging:** Batch-tags artists with controlled mood tags, subgenres, energy/valence scores (1–5), and personalized Wrapped copy. Degrades gracefully when `OPENROUTER_API_KEY` is unset.
+- **Optional Grounded AI Genre & Vibe Tagging:** Grounded via **MusicBrainz** (no key required) and optional **Last.fm** `artist.getTopTags`, synthesized with OpenRouter into canonical `primary_genres`, `subgenres`, 18 controlled moods, calibrated energy/valence scores (1–5), confidence scores, and personalized Wrapped copy—plus confidence-gated `openrouter:web_search` fallback and manual Admin inspection/override locking. Degrades gracefully when `OPENROUTER_API_KEY` is unset.
 - **Agent REST API & Hosted MCP Server:** Create scoped, revocable Bearer API keys (`stats:read`, `blend:read`, optional `admin`, and admin multi-user/wildcard keys) in Settings with a metadata-only audit log. Connect AI agents via REST/OpenAPI or the built-in stateless Streamable HTTP MCP server at `/mcp` (or `/wrapped/mcp`)—read-only by design so it pairs cleanly with a dedicated Jellyfin MCP for playlist creation.
 
 ---
@@ -51,6 +51,14 @@ SYNC_INTERVAL_MINUTES=15
 # Optional OpenRouter Integration (leave blank to disable)
 OPENROUTER_API_KEY=
 OPENROUTER_MODEL=google/gemini-2.5-flash
+# OPENROUTER_WEB_FALLBACK=true
+# OPENROUTER_WEB_MAX_PER_RUN=10
+# VIBE_BATCH_SIZE=8
+
+# Optional Grounded Tag Sources (MusicBrainz requires no key)
+# MUSICBRAINZ_ENABLED=true
+# MUSICBRAINZ_USER_AGENT=JellyWrap/0.1 (https://github.com/HoldenStill/JellyWrap)
+# LASTFM_API_KEY=
 ```
 
 ### 2. Create `docker-compose.yml`
@@ -114,6 +122,12 @@ location /wrapped {
 | `PLAYBACK_REPORTING_DB_PATH` | No | `""` | Optional read-only path to `playback_reporting.db` fallback |
 | `OPENROUTER_API_KEY` | No | `""` | Optional OpenRouter API key for AI artist vibe tagging & Wrapped copy |
 | `OPENROUTER_MODEL` | No | `google/gemini-2.5-flash` | OpenRouter model supporting strict JSON schema |
+| `OPENROUTER_WEB_FALLBACK` | No | `true` | Enable single-artist `openrouter:web_search` fallback when external tags are missing or confidence `< 0.6` |
+| `OPENROUTER_WEB_MAX_PER_RUN` | No | `10` | Max paid web-search fallback calls per tagging run |
+| `VIBE_BATCH_SIZE` | No | `8` | Artists per OpenRouter batch request (play-weighted ordering) |
+| `MUSICBRAINZ_ENABLED` | No | `true` | Fetch artist genres/tags from MusicBrainz WS/2 (rate-limited, 180-day SQLite cache) |
+| `MUSICBRAINZ_USER_AGENT` | No | `JellyWrap/0.1 (...)` | Descriptive `User-Agent` required by MusicBrainz API guidelines |
+| `LASTFM_API_KEY` | No | `""` | Optional Last.fm API key for `artist.getTopTags` folksonomy grounding |
 | `MCP_ENABLED` | No | `true` | Enable stateless Streamable HTTP MCP server at `/mcp` and `/wrapped/mcp` |
 | `AUDIT_LOG_MAX_PER_KEY` | No | `500` | Maximum metadata-only audit log rows retained per API key |
 | `AUDIT_LOG_RETENTION_DAYS` | No | `30` | Maximum age (days) for retained API/MCP audit log rows |

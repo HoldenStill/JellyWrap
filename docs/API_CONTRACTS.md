@@ -28,7 +28,7 @@ All endpoints under `/api/*`. Auth levels:
 ## Hosted MCP Server (`Streamable HTTP`)
 - **Paths:** `/mcp` and `/wrapped/mcp` (enabled by default via `MCP_ENABLED=true`, stateless JSON response mode)
 - **Auth:** `Authorization: Bearer jw_...` API key
-- **Tools:** `list_accessible_users`, `get_listening_overview`, `get_top_items`, `get_artist_detail`, `get_album_detail`, `get_listening_habits`, `get_vibe_profile`, `get_monthly_timeline`, `get_wrapped_summary`, `search_tracks`, `get_forgotten_favorites`, `get_recent_plays`, `get_track_lyrics`, `resolve_jellyfin_ids`, `get_blend_summary` (`blend:read`), `get_sync_status` (`admin`), `trigger_sync` (`admin`), `trigger_vibe_tagging` (`admin`).
+- **Tools:** `list_accessible_users`, `get_listening_overview`, `get_top_items`, `get_artist_detail`, `get_album_detail`, `get_listening_habits`, `get_vibe_profile` (includes grounded `top_genres` + `top_subgenres`), `get_monthly_timeline`, `get_wrapped_summary`, `search_tracks`, `get_forgotten_favorites`, `get_recent_plays`, `get_track_lyrics`, `resolve_jellyfin_ids`, `get_blend_summary` (`blend:read`), `get_sync_status` (`admin`), `trigger_sync` (`admin`), `trigger_vibe_tagging` (`admin`; supports `mode`, `artist_ids`, `force_refresh_sources`, `limit`).
 
 ## System
 | Method | Path | Auth | Description |
@@ -81,8 +81,10 @@ Common query params: `range` (`7d`, `30d`, `6m`, `ytd`, `all`, `custom`), `start
 ## Admin
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/admin/status` | `admin` | Sync state (`last_synced_rowid`, last run, errors), user count, untagged artist queue count. |
+| `GET` | `/api/admin/status` | `admin` | Sync state (`last_synced_rowid`, last run, errors), user/play counts, `untagged_artists`, `legacy_vibes_count`, `low_confidence_count`, and source status (`openrouter_configured`, `lastfm_configured`, `musicbrainz_enabled`, `web_fallback_enabled`). |
 | `POST` | `/api/admin/sync` | `admin` | Triggers immediate incremental sync (or full backfill if requested). |
-| `POST` | `/api/admin/vibes/tag` | `admin` | Triggers batch OpenRouter vibe tagging for untagged artists. |
+| `POST` | `/api/admin/vibes/tag` | `admin` | Body (optional): `{ mode: "untagged" | "upgrade_legacy" | "artist_ids", artist_ids?, force_refresh_sources?, limit? (1–50) }`. Triggers grounded MusicBrainz/Last.fm + OpenRouter vibe/genre tagging (skips `manually_locked = 1` on `upgrade_legacy`). |
+| `GET` | `/api/admin/vibes/inspect/{artist_id}` | `admin` | Returns synthesized `artist_vibes` alongside raw cached `musicbrainz_genres`, `musicbrainz_tags`, `lastfm_tags`, and `jellyfin_genres`. |
+| `PUT` | `/api/admin/vibes/{artist_id}` | `admin` | Body: `{ primary_genres, subgenres, moods, energy (1–5), valence (1–5), vibe_summary?, manually_locked? (default true) }`. Manual override setting `grounding_source = 'manual'` and `confidence = 1.0`. |
 | `GET` | `/api/admin/copy` | `admin` | Lists `llm_copy_cache` entries. |
 | `PUT` | `/api/admin/copy/{template_key}` | `admin` | Updates a `llm_copy_cache` entry. |
