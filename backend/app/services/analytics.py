@@ -244,7 +244,8 @@ async def get_top_items(
                         COALESCE(a.art_cache_key, ba.art_cache_key) AS art_cache_key,
                         COUNT(*) AS plays,
                         COALESCE(SUM(pe.play_duration_sec), 0) AS total_sec,
-                        av.moods_json, av.energy, av.valence, av.vibe_summary
+                        av.primary_genres_json, av.moods_json, av.energy, av.valence,
+                        av.confidence, av.grounding_source, av.vibe_summary
                     FROM play_events pe
                     JOIN track_artists ta ON ta.track_id = pe.track_id AND ta.role = 'artist'
                     JOIN artists a ON a.id = ta.artist_id
@@ -267,9 +268,14 @@ async def get_top_items(
                     "art_cache_key": r["art_cache_key"],
                     "plays": r["plays"],
                     "minutes": round(r["total_sec"] / 60, 1),
+                    "primary_genres": (
+                        json.loads(r["primary_genres_json"]) if r["primary_genres_json"] else []
+                    ),
                     "moods": json.loads(r["moods_json"]) if r["moods_json"] else [],
                     "energy": r["energy"],
                     "valence": r["valence"],
+                    "confidence": r["confidence"],
+                    "grounding_source": r["grounding_source"],
                     "vibe_summary": r["vibe_summary"],
                 }
                 for r in rows
@@ -382,7 +388,8 @@ async def get_artist_detail(
                                LIMIT 1
                            )
                        ) AS art_cache_key,
-                       av.moods_json, av.subgenres_json, av.energy, av.valence, av.vibe_summary
+                       av.primary_genres_json, av.moods_json, av.subgenres_json,
+                       av.energy, av.valence, av.confidence, av.grounding_source, av.vibe_summary
                 FROM artists a
                 LEFT JOIN artist_vibes av ON av.artist_id = a.id
                 WHERE a.id = ?
@@ -444,10 +451,15 @@ async def get_artist_detail(
         "jellyfin_artist_id": artist["jellyfin_artist_id"],
         "musicbrainz_id": artist["musicbrainz_id"],
         "art_cache_key": artist["art_cache_key"],
+        "primary_genres": (
+            json.loads(artist["primary_genres_json"]) if artist["primary_genres_json"] else []
+        ),
         "moods": json.loads(artist["moods_json"]) if artist["moods_json"] else [],
         "subgenres": json.loads(artist["subgenres_json"]) if artist["subgenres_json"] else [],
         "energy": artist["energy"],
         "valence": artist["valence"],
+        "confidence": artist["confidence"],
+        "grounding_source": artist["grounding_source"],
         "vibe_summary": artist["vibe_summary"],
         "first_played_utc": events[0]["played_at_utc"] if events else None,
         "total_plays": len(events),
@@ -893,6 +905,54 @@ async def get_top_subgenres(
                     counts[name] = counts.get(name, 0) + 1
         except Exception:
             pass
+
+    return [
+        {"name": k, "count": v}
+        for k, v in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+    ]
+
+
+async def get_top_genres(
+    db: Database,
+    user_id: str,
+    start_utc: str | None,
+    end_utc: str | None,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Aggregate top primary genres (preferring grounded artist_vibes, falling back to Jellyfin track genres)."""
+    where_sql, time_params = _time_clause(start_utc, end_utc)
+    async with db.connect() as conn:
+        rows = await (
+            await conn.execute(
+                f"""
+                SELECT av.primary_genres_json, t.genres_json
+                FROM play_events pe
+                JOIN tracks t ON t.id = pe.track_id
+                LEFT JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'artist'
+                LEFT JOIN artist_vibes av ON av.artist_id = ta.artist_id
+                WHERE pe.user_id = ? AND {where_sql}
+                """,
+                [user_id, *time_params],
+            )
+        ).fetchall()
+
+    counts: dict[str, int] = {}
+    for r in rows:
+        chosen: list[Any] = []
+        if r["primary_genres_json"]:
+            try:
+                chosen = json.loads(r["primary_genres_json"] or "[]")
+            except Exception:
+                chosen = []
+        if not chosen and r["genres_json"]:
+            try:
+                chosen = json.loads(r["genres_json"] or "[]")
+            except Exception:
+                chosen = []
+        for g in chosen:
+            name = str(g).strip()
+            if name:
+                counts[name] = counts.get(name, 0) + 1
 
     return [
         {"name": k, "count": v}

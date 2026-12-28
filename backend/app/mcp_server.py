@@ -374,9 +374,11 @@ def create_mcp_server(
             tz_name = timezone or target["timezone"]
             start_utc, end_utc = analytics.resolve_date_range(range, tz_name, start, end)
             vibes = await analytics.get_vibe_evolution(db, target["user_id"], tz_name, start_utc, end_utc)
+            genres = await analytics.get_top_genres(db, target["user_id"], start_utc, end_utc)
             subgenres = await analytics.get_top_subgenres(db, target["user_id"], start_utc, end_utc)
             return target["user_id"], {
                 "user": target["username"],
+                "top_genres": genres,
                 "top_subgenres": subgenres,
                 **vibes,
             }
@@ -706,11 +708,25 @@ def create_mcp_server(
         return await _run_audited("trigger_sync", "admin", ctx, _impl)
 
     @mcp.tool()
-    async def trigger_vibe_tagging(ctx: Context) -> dict[str, Any]:
-        """Admin-only: trigger OpenRouter batch vibe tagging for untagged artists."""
+    async def trigger_vibe_tagging(
+        ctx: Context,
+        mode: str = "untagged",
+        artist_ids: list[int] | None = None,
+        force_refresh_sources: bool = False,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Admin-only: trigger grounded OpenRouter vibe/genre tagging (untagged, upgrade_legacy, or artist_ids)."""
 
         async def _impl(auth_ctx: api_keys.AuthContext) -> tuple[str | None, Any]:
-            res = await tag_untagged_artists(db, settings)
+            safe_mode = mode if mode in ("untagged", "upgrade_legacy", "artist_ids") else "untagged"
+            res = await tag_untagged_artists(
+                db,
+                settings,
+                batch_size=limit,
+                mode=safe_mode,
+                artist_ids=artist_ids,
+                force_refresh_sources=force_refresh_sources,
+            )
             return auth_ctx.user["user_id"], res
 
         return await _run_audited("trigger_vibe_tagging", "admin", ctx, _impl)

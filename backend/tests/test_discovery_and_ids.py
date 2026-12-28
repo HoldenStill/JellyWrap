@@ -83,10 +83,10 @@ async def _seed_discovery_db(app) -> None:
             )
             await conn.execute(
                 """
-                INSERT INTO artist_vibes (artist_id, moods_json, subgenres_json, energy, valence, vibe_summary, model_used, tagged_at)
+                INSERT INTO artist_vibes (artist_id, primary_genres_json, moods_json, subgenres_json, energy, valence, confidence, grounding_source, prompt_version, vibe_summary, model_used, tagged_at)
                 VALUES
-                    (1, '["nocturnal","melancholic"]', '["Future Garage"]', 2, 2, 'Dark rain.', 'test', '2026-01-01T00:00:00Z'),
-                    (2, '["groovy","energetic"]', '["French House"]', 4, 5, 'Fun synth.', 'test', '2026-01-01T00:00:00Z')
+                    (1, '["Future Garage","Electronic"]', '["nocturnal","melancholic"]', '["UK Bass"]', 2, 2, 0.91, 'mb+lfm+llm', 2, 'Dark rain.', 'test', '2026-01-01T00:00:00Z'),
+                    (2, '["French House"]', '["groovy","energetic"]', '["Filter House"]', 4, 5, 0.95, 'mb+lfm+llm', 2, 'Fun synth.', 'test', '2026-01-01T00:00:00Z')
                 """
             )
             await conn.execute(
@@ -174,6 +174,16 @@ async def test_discovery_filters_behavior_ids_and_bearer_auth(test_settings: Set
             assert track["behavior"]["avg_completion_ratio"] == round((1.0 + 1.0 + 0.75) / 3, 3)
             assert track["behavior"]["days_since_last_play"] >= 88
             assert track["vibes"]["vibe_summary"] == "Dark rain."
+            assert track["vibes"]["primary_genres"] == ["Future Garage", "Electronic"]
+            assert track["vibes"]["confidence"] == 0.91
+
+            # Grounded primary_genres match even when Jellyfin track genres_json only says "Electronic"
+            genre_res = await client.get(
+                "/api/discovery/tracks?genres=Future%20Garage",
+                headers=headers,
+            )
+            assert genre_res.status_code == 200
+            assert [t["title"] for t in genre_res.json()["tracks"]] == ["Archangel"]
 
             # Skip rate filter catches Track 2 (50% skip rate)
             dp_res = await client.get(

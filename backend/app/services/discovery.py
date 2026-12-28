@@ -136,10 +136,13 @@ async def search_tracks(
                     MIN(a.musicbrainz_id) AS artist_musicbrainz_id,
                     GROUP_CONCAT(DISTINCT a.name) AS all_artist_names,
                     GROUP_CONCAT(DISTINCT a.id) AS all_artist_ids,
+                    MIN(av.primary_genres_json) AS primary_genres_json,
                     MIN(av.moods_json) AS moods_json,
                     MIN(av.subgenres_json) AS subgenres_json,
                     AVG(av.energy) AS energy,
                     AVG(av.valence) AS valence,
+                    AVG(av.confidence) AS confidence,
+                    MIN(av.grounding_source) AS grounding_source,
                     MIN(av.vibe_summary) AS vibe_summary,
                     pe.played_at_utc,
                     pe.play_duration_sec,
@@ -164,6 +167,9 @@ async def search_tracks(
         entry = grouped.get(tid)
         if entry is None:
             genres_list = json.loads(r["genres_json"] or "[]")
+            primary_genres_list = (
+                json.loads(r["primary_genres_json"]) if r["primary_genres_json"] else []
+            )
             moods_list = json.loads(r["moods_json"]) if r["moods_json"] else []
             subgenres_list = json.loads(r["subgenres_json"]) if r["subgenres_json"] else []
             entry = {
@@ -186,11 +192,14 @@ async def search_tracks(
                 "duration_sec": r["duration_sec"],
                 "release_year": r["release_year"],
                 "genres": genres_list,
+                "primary_genres": primary_genres_list,
                 "is_orphaned": bool(r["is_orphaned"]),
                 "moods": moods_list,
                 "subgenres": subgenres_list,
                 "energy": round(r["energy"], 2) if r["energy"] is not None else None,
                 "valence": round(r["valence"], 2) if r["valence"] is not None else None,
+                "confidence": round(r["confidence"], 2) if r["confidence"] is not None else None,
+                "grounding_source": r["grounding_source"],
                 "vibe_summary": r["vibe_summary"],
                 "plays": 0,
                 "total_attempts": 0,
@@ -304,7 +313,7 @@ async def search_tracks(
                 continue
 
         if g_set:
-            item_g_lower = [g.lower() for g in item["genres"]]
+            item_g_lower = [g.lower() for g in (item["genres"] + item["primary_genres"])]
             if not any(any(target in g for g in item_g_lower) for target in g_set):
                 continue
 
@@ -420,12 +429,15 @@ async def search_tracks(
             }
         if include_vibes:
             vibe_obj: dict[str, Any] = {
+                "primary_genres": p["primary_genres"],
                 "moods": p["moods"],
                 "subgenres": p["subgenres"],
                 "energy": p["energy"],
                 "valence": p["valence"],
             }
             if not compact:
+                vibe_obj["confidence"] = p["confidence"]
+                vibe_obj["grounding_source"] = p["grounding_source"]
                 vibe_obj["vibe_summary"] = p["vibe_summary"]
             rec["vibes"] = vibe_obj
         output.append(rec)

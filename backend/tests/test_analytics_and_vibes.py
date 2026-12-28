@@ -360,3 +360,36 @@ async def test_openrouter_vibe_tagging_mocked_and_fallback(test_settings: Settin
                 app.state.db, test_settings, mode="upgrade_legacy", http_client=mock_http2
             )
         assert up_res["tagged"] == 0
+
+        # Verify Admin inspect + manual override + status endpoints
+        app.state.jellyfin_client = FakeAuthJF(
+            {"alice": JellyfinAuthResult("u-alice", "alice", "Alice", True)}
+        )
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            await client.post("/api/auth/login", json={"username": "alice", "password": "pw"})
+
+            st = await client.get("/api/admin/status")
+            assert st.status_code == 200
+            assert st.json()["musicbrainz_enabled"] is False
+            assert st.json()["lastfm_configured"] is False
+
+            insp = await client.get("/api/admin/vibes/inspect/1")
+            assert insp.status_code == 200
+            assert insp.json()["sources"]["musicbrainz_genres"][0]["name"] == "french house"
+
+            ov = await client.put(
+                "/api/admin/vibes/2",
+                json={
+                    "primary_genres": ["Dubstep"],
+                    "subgenres": ["Future Garage"],
+                    "moods": ["nocturnal", "hypnotic"],
+                    "energy": 2,
+                    "valence": 2,
+                    "vibe_summary": "Manual override.",
+                    "manually_locked": True,
+                },
+            )
+            assert ov.status_code == 200
+            assert ov.json()["grounding_source"] == "manual"
+            assert ov.json()["manually_locked"] is True

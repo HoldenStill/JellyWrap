@@ -95,7 +95,12 @@ export interface AdminStatus {
   user_count: number;
   play_count: number;
   untagged_artists: number;
+  legacy_vibes_count: number;
+  low_confidence_count: number;
   openrouter_configured: boolean;
+  lastfm_configured: boolean;
+  musicbrainz_enabled: boolean;
+  web_fallback_enabled: boolean;
 }
 
 export interface CopyTemplate {
@@ -256,7 +261,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ full_backfill }),
     }),
-  adminTagVibes: () => apiFetch<Record<string, unknown>>("/api/admin/vibes/tag", { method: "POST" }),
+  adminTagVibes: (payload?: {
+    mode?: "untagged" | "upgrade_legacy" | "artist_ids";
+    artist_ids?: number[];
+    force_refresh_sources?: boolean;
+    limit?: number;
+  }) =>
+    apiFetch<Record<string, unknown>>("/api/admin/vibes/tag", {
+      method: "POST",
+      body: JSON.stringify(payload ?? { mode: "untagged" }),
+    }),
   adminCopy: () => apiFetch<{ templates: CopyTemplate[] }>("/api/admin/copy"),
   adminUpdateCopy: (key: string, headline: string, subtext: string) =>
     apiFetch<CopyTemplate>(`/api/admin/copy/${key}`, {
