@@ -11,7 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, get_settings
-from app.db import Database, create_database
+from app.db import Database
+from app.mcp_server import create_mcp_server
 from app.routers import admin, analytics, api_keys, artwork, audio, auth, blend, discovery, imports, users, wrapped
 from app.services.jellyfin_client import JellyfinClient
 from app.services.openrouter import seed_default_copy_cache, tag_untagged_artists
@@ -49,10 +50,24 @@ class SubpathPrefixMiddleware:
                 return
             if path.startswith(self.prefix_slash):
                 new_scope = dict(scope)
-                new_scope["path"] = path[len(self.prefix) :]
+                stripped = path[len(self.prefix) :]
+                if stripped == "/mcp":
+                    stripped = "/mcp/"
+                new_scope["path"] = stripped
                 raw = scope.get("raw_path")
                 if isinstance(raw, bytes) and raw.startswith(self.prefix_slash_bytes):
-                    new_scope["raw_path"] = raw[len(self.prefix_bytes) :]
+                    raw_stripped = raw[len(self.prefix_bytes) :]
+                    if raw_stripped == b"/mcp":
+                        raw_stripped = b"/mcp/"
+                    new_scope["raw_path"] = raw_stripped
+                await self.app(new_scope, receive, send)
+                return
+            if path == "/mcp":
+                new_scope = dict(scope)
+                new_scope["path"] = "/mcp/"
+                raw = scope.get("raw_path")
+                if raw == b"/mcp":
+                    new_scope["raw_path"] = b"/mcp/"
                 await self.app(new_scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -61,17 +76,22 @@ class SubpathPrefixMiddleware:
 def create_app(settings: Settings | None = None, enable_scheduler: bool = True) -> FastAPI:
     """Create and configure the FastAPI application."""
     resolved_settings = settings or get_settings()
+    db = Database(resolved_settings.db_path)
+    jf_client = JellyfinClient(
+        resolved_settings.jellyfin_url,
+        resolved_settings.jellyfin_admin_api_key,
+    )
+    sync_worker = SyncWorker(db, jf_client, resolved_settings)
+
+    mcp_server = None
+    mcp_asgi = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        db = create_database(resolved_settings)
+        resolved_settings.data_dir.mkdir(parents=True, exist_ok=True)
+        resolved_settings.art_cache_dir.mkdir(parents=True, exist_ok=True)
         migration_version = await db.init()
         await seed_default_copy_cache(db)
-        jf_client = JellyfinClient(
-            resolved_settings.jellyfin_url,
-            resolved_settings.jellyfin_admin_api_key,
-        )
-        sync_worker = SyncWorker(db, jf_client, resolved_settings)
 
         app.state.settings = resolved_settings
         app.state.db = db
@@ -84,9 +104,25 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
             bg_task = asyncio.create_task(
                 _background_sync_loop(app, resolved_settings.sync_interval_minutes)
             )
+        mcp_task: asyncio.Task[None] | None = None
+        mcp_stop = asyncio.Event()
+        if mcp_server is not None:
+            mcp_ready = asyncio.Event()
+
+            async def _run_mcp() -> None:
+                async with mcp_server.session_manager.run():
+                    mcp_ready.set()
+                    await mcp_stop.wait()
+
+            mcp_task = asyncio.create_task(_run_mcp())
+            await mcp_ready.wait()
         try:
             yield
         finally:
+            if mcp_task is not None:
+                mcp_stop.set()
+                with suppress(asyncio.CancelledError):
+                    await mcp_task
             if bg_task is not None:
                 bg_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -94,6 +130,15 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
 
     app = FastAPI(title="JellyWrap", version="0.1.0", lifespan=lifespan)
     app.add_middleware(SubpathPrefixMiddleware, prefix="/wrapped")
+
+    if resolved_settings.mcp_enabled:
+        mcp_server, mcp_asgi = create_mcp_server(
+            db=db,
+            settings=resolved_settings,
+            get_jf_client=lambda: app.state.jellyfin_client,
+            get_sync_worker=lambda: app.state.sync_worker,
+        )
+        app.mount("/mcp", mcp_asgi, name="mcp")
 
     app.include_router(auth.router)
     app.include_router(users.router)
