@@ -49,17 +49,31 @@ def resolve_date_range(
 
 
 def _time_clause(
-    start_utc: str | None, end_utc: str | None
+    start_utc: str | None,
+    end_utc: str | None,
+    *,
+    include_skipped: bool = False,
+    min_play_sec: int | None = None,
+    include_orphaned: bool = True,
 ) -> tuple[str, list[Any]]:
-    clauses = ["pe.is_qualified = 1"]
+    clauses: list[str] = []
     params: list[Any] = []
+    if min_play_sec is not None:
+        clauses.append("pe.play_duration_sec >= ?")
+        params.append(int(min_play_sec))
+    elif not include_skipped:
+        clauses.append("pe.is_qualified = 1")
+    if not include_orphaned:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM tracks tx WHERE tx.id = pe.track_id AND tx.is_orphaned = 0)"
+        )
     if start_utc:
         clauses.append("pe.played_at_utc >= ?")
         params.append(start_utc)
     if end_utc:
         clauses.append("pe.played_at_utc <= ?")
         params.append(end_utc)
-    return " AND ".join(clauses), params
+    return (" AND ".join(clauses) if clauses else "1=1"), params
 
 
 def _compute_streaks(local_dates: list[date]) -> tuple[int, int]:
@@ -85,9 +99,11 @@ async def get_overview(
     tz_name: str,
     start_utc: str | None,
     end_utc: str | None,
+    *,
+    min_play_sec: int | None = None,
 ) -> dict[str, Any]:
     """Compute KPI strip metrics for the user and date range."""
-    where_sql, time_params = _time_clause(start_utc, end_utc)
+    where_sql, time_params = _time_clause(start_utc, end_utc, min_play_sec=min_play_sec)
     tz = ZoneInfo(tz_name)
 
     async with db.connect() as conn:
@@ -180,10 +196,17 @@ async def get_top_items(
     limit: int,
     start_utc: str | None,
     end_utc: str | None,
+    *,
+    offset: int = 0,
+    min_play_sec: int | None = None,
+    include_orphaned: bool = True,
 ) -> list[dict[str, Any]]:
     """Return top artists, albums, or tracks sorted by minutes or plays."""
-    where_sql, time_params = _time_clause(start_utc, end_utc)
+    where_sql, time_params = _time_clause(
+        start_utc, end_utc, min_play_sec=min_play_sec, include_orphaned=include_orphaned
+    )
     order_col = "total_sec DESC, plays DESC" if sort_by == "minutes" else "plays DESC, total_sec DESC"
+    safe_offset = max(0, int(offset))
 
     async with db.connect() as conn:
         if kind == "artists":
@@ -217,7 +240,7 @@ async def get_top_items(
                         WHERE rn = 1
                     )
                     SELECT
-                        a.id, a.name,
+                        a.id, a.name, a.jellyfin_artist_id, a.musicbrainz_id,
                         COALESCE(a.art_cache_key, ba.art_cache_key) AS art_cache_key,
                         COUNT(*) AS plays,
                         COALESCE(SUM(pe.play_duration_sec), 0) AS total_sec,
@@ -230,15 +253,17 @@ async def get_top_items(
                     WHERE pe.user_id = ? AND {where_sql}
                     GROUP BY a.id
                     ORDER BY {order_col}
-                    LIMIT ?
+                    LIMIT ? OFFSET ?
                     """,
-                    [user_id, *time_params, user_id, *time_params, limit],
+                    [user_id, *time_params, user_id, *time_params, limit, safe_offset],
                 )
             ).fetchall()
             return [
                 {
                     "id": r["id"],
                     "name": r["name"],
+                    "jellyfin_artist_id": r["jellyfin_artist_id"],
+                    "musicbrainz_id": r["musicbrainz_id"],
                     "art_cache_key": r["art_cache_key"],
                     "plays": r["plays"],
                     "minutes": round(r["total_sec"] / 60, 1),
@@ -258,6 +283,8 @@ async def get_top_items(
                         t.album_name,
                         COALESCE(MIN(a.name), 'Unknown Artist') AS artist_name,
                         MIN(a.id) AS artist_id,
+                        MIN(a.jellyfin_artist_id) AS jellyfin_artist_id,
+                        MIN(t.jellyfin_album_id) AS jellyfin_album_id,
                         MIN(t.art_cache_key) AS art_cache_key,
                         COUNT(*) AS plays,
                         COALESCE(SUM(pe.play_duration_sec), 0) AS total_sec
@@ -268,9 +295,9 @@ async def get_top_items(
                     WHERE pe.user_id = ? AND t.album_name != '' AND {where_sql}
                     GROUP BY t.album_name
                     ORDER BY {order_col}
-                    LIMIT ?
+                    LIMIT ? OFFSET ?
                     """,
-                    [user_id, *time_params, limit],
+                    [user_id, *time_params, limit, safe_offset],
                 )
             ).fetchall()
             return [
@@ -278,6 +305,8 @@ async def get_top_items(
                     "album_name": r["album_name"],
                     "artist_name": r["artist_name"],
                     "artist_id": r["artist_id"],
+                    "jellyfin_artist_id": r["jellyfin_artist_id"],
+                    "jellyfin_album_id": r["jellyfin_album_id"],
                     "art_cache_key": r["art_cache_key"],
                     "plays": r["plays"],
                     "minutes": round(r["total_sec"] / 60, 1),
@@ -290,9 +319,11 @@ async def get_top_items(
             await conn.execute(
                 f"""
                 SELECT
-                    t.id, t.title, t.album_name, t.art_cache_key, t.is_orphaned,
+                    t.id, t.jellyfin_item_id, t.jellyfin_album_id, t.musicbrainz_id,
+                    t.title, t.album_name, t.art_cache_key, t.is_orphaned,
                     COALESCE(MIN(a.name), 'Unknown Artist') AS artist_name,
                     MIN(a.id) AS artist_id,
+                    MIN(a.jellyfin_artist_id) AS jellyfin_artist_id,
                     COUNT(*) AS plays,
                     COALESCE(SUM(pe.play_duration_sec), 0) AS total_sec
                 FROM play_events pe
@@ -302,14 +333,18 @@ async def get_top_items(
                 WHERE pe.user_id = ? AND {where_sql}
                 GROUP BY t.id
                 ORDER BY {order_col}
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                [user_id, *time_params, limit],
+                [user_id, *time_params, limit, safe_offset],
             )
         ).fetchall()
         return [
             {
                 "id": r["id"],
+                "jellyfin_item_id": r["jellyfin_item_id"],
+                "jellyfin_album_id": r["jellyfin_album_id"],
+                "jellyfin_artist_id": r["jellyfin_artist_id"],
+                "musicbrainz_id": r["musicbrainz_id"],
                 "title": r["title"],
                 "album_name": r["album_name"],
                 "artist_name": r["artist_name"],
@@ -332,7 +367,7 @@ async def get_artist_detail(
         artist = await (
             await conn.execute(
                 """
-                SELECT a.id, a.name,
+                SELECT a.id, a.name, a.jellyfin_artist_id, a.musicbrainz_id,
                        COALESCE(
                            a.art_cache_key,
                            (
@@ -361,7 +396,8 @@ async def get_artist_detail(
         tracks = await (
             await conn.execute(
                 """
-                SELECT t.id, t.title, t.album_name, COUNT(*) AS plays,
+                SELECT t.id, t.jellyfin_item_id, t.jellyfin_album_id, t.musicbrainz_id,
+                       t.title, t.album_name, COUNT(*) AS plays,
                        COALESCE(SUM(pe.play_duration_sec), 0) AS total_sec
                 FROM play_events pe
                 JOIN tracks t ON t.id = pe.track_id
@@ -405,6 +441,8 @@ async def get_artist_detail(
     return {
         "id": artist["id"],
         "name": artist["name"],
+        "jellyfin_artist_id": artist["jellyfin_artist_id"],
+        "musicbrainz_id": artist["musicbrainz_id"],
         "art_cache_key": artist["art_cache_key"],
         "moods": json.loads(artist["moods_json"]) if artist["moods_json"] else [],
         "subgenres": json.loads(artist["subgenres_json"]) if artist["subgenres_json"] else [],
@@ -417,6 +455,9 @@ async def get_artist_detail(
         "top_tracks": [
             {
                 "id": t["id"],
+                "jellyfin_item_id": t["jellyfin_item_id"],
+                "jellyfin_album_id": t["jellyfin_album_id"],
+                "musicbrainz_id": t["musicbrainz_id"],
                 "title": t["title"],
                 "album_name": t["album_name"],
                 "plays": t["plays"],
@@ -425,6 +466,109 @@ async def get_artist_detail(
             for t in tracks
         ],
         "timeline": list(timeline.values()),
+    }
+
+
+async def get_album_detail(
+    db: Database,
+    user_id: str,
+    album_name: str,
+    tz_name: str,
+    artist_id: int | None = None,
+    include_timeline: bool = True,
+) -> dict[str, Any] | None:
+    """Return drill-down stats, tracks with Jellyfin IDs, and optional timeline for an album."""
+    tz = ZoneInfo(tz_name)
+    params: list[Any] = [user_id, album_name]
+    artist_filter = ""
+    if artist_id is not None:
+        artist_filter = "AND ta.artist_id = ?"
+        params.append(artist_id)
+
+    async with db.connect() as conn:
+        tracks = await (
+            await conn.execute(
+                f"""
+                SELECT
+                    t.id, t.jellyfin_item_id, t.jellyfin_album_id, t.musicbrainz_id,
+                    t.title, t.duration_sec, t.release_year, t.genres_json, t.art_cache_key,
+                    COALESCE(MIN(a.name), 'Unknown Artist') AS artist_name,
+                    MIN(a.id) AS artist_id,
+                    MIN(a.jellyfin_artist_id) AS jellyfin_artist_id,
+                    COUNT(pe.id) AS plays,
+                    COALESCE(SUM(pe.play_duration_sec), 0) AS total_sec
+                FROM tracks t
+                JOIN play_events pe ON pe.track_id = t.id AND pe.user_id = ? AND pe.is_qualified = 1
+                LEFT JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'artist'
+                LEFT JOIN artists a ON a.id = ta.artist_id
+                WHERE t.album_name = ? {artist_filter}
+                GROUP BY t.id
+                ORDER BY plays DESC, total_sec DESC
+                """,
+                params,
+            )
+        ).fetchall()
+
+        if not tracks:
+            return None
+
+        timeline_rows = []
+        if include_timeline:
+            timeline_rows = await (
+                await conn.execute(
+                    f"""
+                    SELECT pe.played_at_utc, pe.play_duration_sec
+                    FROM play_events pe
+                    JOIN tracks t ON t.id = pe.track_id
+                    LEFT JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'artist'
+                    WHERE pe.user_id = ? AND t.album_name = ? AND pe.is_qualified = 1 {artist_filter}
+                    ORDER BY pe.played_at_utc ASC
+                    """,
+                    params,
+                )
+            ).fetchall()
+
+    timeline: dict[str, dict[str, Any]] = {}
+    for ev in timeline_rows:
+        d = (
+            datetime.fromisoformat(ev["played_at_utc"].replace("Z", "+00:00"))
+            .astimezone(tz)
+            .strftime("%Y-%m-%d")
+        )
+        if d not in timeline:
+            timeline[d] = {"date": d, "plays": 0, "minutes": 0.0}
+        timeline[d]["plays"] += 1
+        timeline[d]["minutes"] = round(
+            timeline[d]["minutes"] + ev["play_duration_sec"] / 60, 1
+        )
+
+    first = tracks[0]
+    total_plays = sum(int(t["plays"]) for t in tracks)
+    total_sec = sum(int(t["total_sec"]) for t in tracks)
+    return {
+        "album_name": album_name,
+        "artist_name": first["artist_name"],
+        "artist_id": first["artist_id"],
+        "jellyfin_artist_id": first["jellyfin_artist_id"],
+        "jellyfin_album_id": next((t["jellyfin_album_id"] for t in tracks if t["jellyfin_album_id"]), None),
+        "art_cache_key": next((t["art_cache_key"] for t in tracks if t["art_cache_key"]), None),
+        "release_year": next((t["release_year"] for t in tracks if t["release_year"]), None),
+        "total_plays": total_plays,
+        "total_minutes": round(total_sec / 60, 1),
+        "tracks": [
+            {
+                "id": t["id"],
+                "jellyfin_item_id": t["jellyfin_item_id"],
+                "jellyfin_album_id": t["jellyfin_album_id"],
+                "musicbrainz_id": t["musicbrainz_id"],
+                "title": t["title"],
+                "duration_sec": t["duration_sec"],
+                "plays": t["plays"],
+                "minutes": round(t["total_sec"] / 60, 1),
+            }
+            for t in tracks
+        ],
+        "timeline": list(timeline.values()) if include_timeline else [],
     }
 
 

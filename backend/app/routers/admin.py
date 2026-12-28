@@ -1,13 +1,15 @@
 """Admin-only endpoints gated by Jellyfin Policy.IsAdministrator."""
 
 import json
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
-from app.auth import require_admin
+from app.auth import require_admin, require_scope
 from app.db import Database
+from app.services import api_keys
 from app.services.openrouter import tag_untagged_artists
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -26,22 +28,38 @@ class CopyUpdateRequest(BaseModel):
 async def trigger_sync(
     request: Request,
     payload: SyncTriggerRequest | None = None,
-    _admin: dict[str, Any] = Depends(require_admin),
+    auth_ctx: api_keys.AuthContext = Depends(require_scope("admin")),
 ) -> dict[str, Any]:
     """Manually trigger Playback Reporting sync (or full backfill)."""
+    started = time.perf_counter()
     full_backfill = payload.full_backfill if payload else False
-    return await request.app.state.sync_worker.run_sync(full_backfill=full_backfill)
+    res = await request.app.state.sync_worker.run_sync(full_backfill=full_backfill)
+    if auth_ctx.api_key_id is not None:
+        await api_keys.record_audit_log(
+            request.app.state.db, auth_ctx.api_key_id, auth_ctx.user["user_id"], "rest",
+            "POST /api/admin/sync", 200,
+            int((time.perf_counter() - started) * 1000), request.app.state.settings,
+        )
+    return res
 
 
 @router.post("/vibes/tag")
 async def trigger_vibe_tagging(
     request: Request,
-    _admin: dict[str, Any] = Depends(require_admin),
+    auth_ctx: api_keys.AuthContext = Depends(require_scope("admin")),
 ) -> dict[str, Any]:
     """Trigger OpenRouter batch vibe tagging for untagged artists."""
-    return await tag_untagged_artists(
+    started = time.perf_counter()
+    res = await tag_untagged_artists(
         request.app.state.db, request.app.state.settings
     )
+    if auth_ctx.api_key_id is not None:
+        await api_keys.record_audit_log(
+            request.app.state.db, auth_ctx.api_key_id, auth_ctx.user["user_id"], "rest",
+            "POST /api/admin/vibes/tag", 200,
+            int((time.perf_counter() - started) * 1000), request.app.state.settings,
+        )
+    return res
 
 
 @router.get("/copy")
@@ -98,9 +116,10 @@ async def update_copy(
 @router.get("/status")
 async def admin_status(
     request: Request,
-    _admin: dict[str, Any] = Depends(require_admin),
+    auth_ctx: api_keys.AuthContext = Depends(require_scope("admin")),
 ) -> dict[str, Any]:
     """Return sync state, user counts, and untagged artist queue count."""
+    started = time.perf_counter()
     db: Database = request.app.state.db
     async with db.connect() as conn:
         sync_rows = {
@@ -129,6 +148,12 @@ async def admin_status(
             ).fetchone()
         )[0]
 
+    if auth_ctx.api_key_id is not None:
+        await api_keys.record_audit_log(
+            db, auth_ctx.api_key_id, auth_ctx.user["user_id"], "rest",
+            "GET /api/admin/status", 200,
+            int((time.perf_counter() - started) * 1000), request.app.state.settings,
+        )
     return {
         "sync_state": sync_rows,
         "user_count": user_count,

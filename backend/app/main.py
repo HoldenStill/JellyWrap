@@ -12,7 +12,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 from app.db import Database, create_database
-from app.routers import admin, analytics, api_keys, artwork, audio, auth, blend, imports, users, wrapped
+from app.routers import admin, analytics, api_keys, artwork, audio, auth, blend, discovery, imports, users, wrapped
 from app.services.jellyfin_client import JellyfinClient
 from app.services.openrouter import seed_default_copy_cache, tag_untagged_artists
 from app.services.sync_worker import SyncWorker
@@ -103,6 +103,7 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
     app.include_router(audio.router)
     app.include_router(imports.router)
     app.include_router(analytics.router)
+    app.include_router(discovery.router)
     app.include_router(blend.router)
     app.include_router(wrapped.router)
 
