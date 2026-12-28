@@ -1,5 +1,6 @@
-"""Signed cookie session management and strict multi-user auth dependencies."""
+"""Signed cookie session management, Bearer API keys, and strict multi-user auth dependencies."""
 
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import HTTPException, Request, Response, status
@@ -7,6 +8,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from app.config import Settings
 from app.db import Database
+from app.services.api_keys import AuthContext, verify_api_key
 
 SESSION_COOKIE_NAME = "jellywrap_session"
 
@@ -59,6 +61,14 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
     )
 
 
+def _extract_bearer_token(request: Request) -> str | None:
+    auth_header = request.headers.get("authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        return token or None
+    return None
+
+
 async def get_current_user(request: Request) -> dict[str, Any]:
     """Derive current user exclusively from the verified session cookie."""
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -107,8 +117,51 @@ async def get_current_user(request: Request) -> dict[str, Any]:
     }
 
 
+async def get_auth_context(request: Request) -> AuthContext:
+    """Resolve auth from either Bearer API key (jw_...) or verified session cookie."""
+    bearer = _extract_bearer_token(request)
+    if bearer is not None:
+        db: Database = request.app.state.db
+        ctx = await verify_api_key(db, bearer)
+        if ctx is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid, revoked, or expired API key",
+            )
+        return ctx
+
+    user = await get_current_user(request)
+    default_scopes = frozenset(
+        {"stats:read", "blend:read", "admin"}
+        if user["is_admin"]
+        else {"stats:read", "blend:read"}
+    )
+    return AuthContext(
+        user=user,
+        auth_method="cookie",
+        api_key_id=None,
+        scopes=default_scopes,
+        allowed_user_ids=(user["user_id"],),
+    )
+
+
+def require_scope(scope: str) -> Callable[..., Any]:
+    """Dependency requiring either a matching cookie role or explicit API key scope."""
+
+    async def _dependency(request: Request) -> AuthContext:
+        ctx = await get_auth_context(request)
+        if not ctx.has_scope(scope):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Missing required scope: {scope}",
+            )
+        return ctx
+
+    return _dependency
+
+
 async def require_admin(request: Request) -> dict[str, Any]:
-    """Require an authenticated user with Jellyfin administrator privileges."""
+    """Require an authenticated user with Jellyfin administrator privileges (cookie only)."""
     user = await get_current_user(request)
     if not user["is_admin"]:
         raise HTTPException(

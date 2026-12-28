@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_model: str = "google/gemini-2.5-flash"
 
+    mcp_enabled: bool = True
+    audit_log_max_per_key: int = 500
+    audit_log_retention_days: int = 30
+
     @field_validator("jellyfin_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str) -> str:

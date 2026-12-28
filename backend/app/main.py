@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.db import Database, create_database
-from app.routers import admin, analytics, artwork, audio, auth, blend, imports, users, wrapped
+from app.routers import admin, analytics, api_keys, artwork, audio, auth, blend, imports, users, wrapped
 from app.services.jellyfin_client import JellyfinClient
 from app.services.openrouter import seed_default_copy_cache, tag_untagged_artists
 from app.services.sync_worker import SyncWorker
@@ -80,6 +80,7 @@ def create_app(settings: Settings | None = None, enable_scheduler: bool = True) 
 
     app.include_router(auth.router)
     app.include_router(users.router)
+    app.include_router(api_keys.router)
     app.include_router(admin.router)
     app.include_router(artwork.router)
     app.include_router(audio.router)
